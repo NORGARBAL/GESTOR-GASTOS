@@ -16,7 +16,7 @@ if not st.session_state["autenticado"]:
     st.title("🔒 Acceso Privado")
     pin = st.text_input("Introduce tu PIN de acceso", type="password")
     if st.button("Entrar", type="primary"):
-        if pin == "2026":  # <-- Cambia 2026 por el PIN que tú quieras
+        if pin == "7889":  # <-- Cambia 2026 por el PIN que tú quieras
             st.session_state["autenticado"] = True
             st.rerun()
         else:
