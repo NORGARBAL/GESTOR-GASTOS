@@ -24,16 +24,19 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-with st.sidebar:
-    st.title("⚙️ Configuración")
-    clave_guardada = ""
-    try:
-        clave_guardada = st.secrets["GEMINI_API_KEY"]
-    except Exception:
-        clave_guardada = ""
-    api_key = st.text_input("Tu API Key de Gemini", value=clave_guardada, type="password")
-    st.success("API Key activa") if api_key else st.info("Pega tu clave de Google AI Studio.")
+api_key = ""
+try:
+    api_key = st.secrets["GEMINI_API_KEY"]
+except Exception:
+    api_key = ""
 
+with st.sidebar:
+    st.title("⚙️ Estado del Sistema")
+    if api_key:
+        st.success("🔒 Conectado con IA de forma segura")
+    else:
+        st.error("Falta configurar GEMINI_API_KEY en Secrets")
+        
 st.title("💳 Control Inteligente de Gastos del Hogar")
 
 tab_subir, tab_camara, tab_manual = st.tabs([
