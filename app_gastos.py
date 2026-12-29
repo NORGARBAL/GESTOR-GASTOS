@@ -1,161 +1,29 @@
 import streamlit as st
 import pandas as pd
-import os
-import json
 from datetime import datetime
-from google import genai
-from google.genai import types
-from pydantic import BaseModel
 import plotly.express as px
-import matplotlib.pyplot as plt
-from reportlab.lib.pagesizes import letter
-from reportlab.pdfgen import canvas
+from funciones import (
+    ARCHIVO_DB, inicializar_db, analizar_documento,
+    guardar_movimiento, generar_pdf_mensual
+)
 
-# --- CONFIGURACIÓN DE PÁGINA Y ESTILO ---
 st.set_page_config(page_title="Finanzas Hogar Pro", page_icon="💳", layout="wide")
+inicializar_db()
 
 st.markdown("""
 <style>
     .metric-card {
-        background-color: #ffffff;
-        border-radius: 12px;
-        padding: 18px 22px;
-        box-shadow: 0 4px 12px rgba(0,0,0,0.06);
-        border-left: 6px solid #4F46E5;
-        margin-bottom: 10px;
+        background-color: #ffffff; border-radius: 12px; padding: 18px 22px;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.06); border-left: 6px solid #4F46E5;
     }
     .card-in { border-left-color: #10B981; }
     .card-out { border-left-color: #EF4444; }
     .card-bal { border-left-color: #3B82F6; }
-    .metric-title { font-size: 14px; color: #6B7280; font-weight: 600; text-transform: uppercase; margin-bottom: 4px; }
-    .metric-value { font-size: 28px; font-weight: 800; color: #111827; }
-    .metric-sub { font-size: 12px; color: #9CA3AF; margin-top: 2px; }
+    .metric-title { font-size: 13px; color: #6B7280; font-weight: 600; text-transform: uppercase; }
+    .metric-value { font-size: 26px; font-weight: 800; color: #111827; margin-top: 4px; }
 </style>
 """, unsafe_allow_html=True)
 
-ARCHIVO_DB = "movimientos_hogar.csv"
-COLUMNAS_DB = [
-    "Fecha", "Mes", "Tipo", "Categoria", "Comercio",
-    "Desglose", "Importe_Total", "Dividido_Entre", "Mi_Parte"
-]
-
-# --- ESTRUCTURA DE DATOS IA ---
-class FacturaExtraida(BaseModel):
-    fecha: str          # Formato YYYY-MM-DD
-    tipo: str           # "Gasto" o "Entrada"
-    categoria: str      # Ej: Alimentación, Electricidad, Agua/Gas, Vivienda, Transporte, Nómina, Ocio, Salud, Otros
-    comercio: str       # Nombre exacto de la empresa o tienda
-    desglose: str       # Lista breve de artículos o conceptos separados por comas
-    importe_total: float
-
-# Inicializar o migrar base de datos CSV
-if not os.path.exists(ARCHIVO_DB):
-    pd.DataFrame(columns=COLUMNAS_DB).to_csv(ARCHIVO_DB, index=False)
-else:
-    df_check = pd.read_csv(ARCHIVO_DB)
-    if "Comercio" not in df_check.columns and "Concepto" in df_check.columns:
-        df_check.rename(columns={"Concepto": "Comercio"}, inplace=True)
-    if "Desglose" not in df_check.columns:
-        df_check["Desglose"] = "Sin desglose detallado"
-    for col in COLUMNAS_DB:
-        if col not in df_check.columns:
-            df_check[col] = ""
-    df_check = df_check[COLUMNAS_DB]
-    df_check.to_csv(ARCHIVO_DB, index=False)
-
-# --- FUNCIONES PRINCIPALES ---
-def analizar_documento(archivo_bytes, mime_type, api_key):
-    client = genai.Client(api_key=api_key)
-    prompt = """
-    Analiza esta factura, ticket o nómina. Extrae los datos solicitados con precisión:
-    - Si es una compra, recibo o factura a pagar, 'tipo' es 'Gasto'.
-    - Si es una nómina, transferencia recibida, abono a favor o factura emitida por el usuario, 'tipo' es 'Entrada'.
-    - 'fecha' en formato YYYY-MM-DD (si no es visible, usa la fecha actual).
-    - 'comercio': nombre comercial limpio de la tienda, compañía o pagador.
-    - 'desglose': resume los productos o conceptos facturados separados por comas (máximo 150 caracteres).
-    - 'importe_total': importe final total con impuestos incluidos (usa punto decimal).
-    """
-    contenido = [types.Part.from_bytes(data=archivo_bytes, mime_type=mime_type), prompt]
-
-    respuesta = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=contenido,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=FacturaExtraida,
-            temperature=0.1
-        ),
-    )
-    return json.loads(respuesta.text)
-
-def guardar_movimiento(fecha, tipo, categoria, comercio, desglose, importe_total, division):
-    mi_parte = round(float(importe_total) / int(division), 2)
-    mes = str(fecha)[:7]
-    nuevo = pd.DataFrame([{
-        "Fecha": fecha,
-        "Mes": mes,
-        "Tipo": tipo,
-        "Categoria": categoria,
-        "Comercio": comercio,
-        "Desglose": desglose,
-        "Importe_Total": round(float(importe_total), 2),
-        "Dividido_Entre": int(division),
-        "Mi_Parte": mi_parte
-    }])
-    df_actual = pd.read_csv(ARCHIVO_DB)
-    df_actual = pd.concat([df_actual, nuevo], ignore_index=True)
-    df_actual.to_csv(ARCHIVO_DB, index=False)
-    return mi_parte
-
-def generar_pdf_mensual(df_mes, mes_seleccionado):
-    ruta_pdf = f"Balance_Hogar_{mes_seleccionado}.pdf"
-    ruta_grafico = "temp_grafico.png"
-
-    gastos = df_mes[df_mes["Tipo"] == "Gasto"]
-    if not gastos.empty:
-        resumen_cat = gastos.groupby("Categoria")["Mi_Parte"].sum()
-        fig, ax = plt.subplots(figsize=(6, 4))
-        resumen_cat.plot(kind="pie", autopct="%1.1f%%", ax=ax, startangle=90, cmap="Set3")
-        ax.set_ylabel("")
-        ax.set_title(f"Distribución de Gastos ({mes_seleccionado})")
-        plt.tight_layout()
-        plt.savefig(ruta_grafico, dpi=150)
-        plt.close()
-
-    c = canvas.Canvas(ruta_pdf, pagesize=letter)
-    c.setFont("Helvetica-Bold", 18)
-    c.drawString(45, 750, f"Informe Financiero del Hogar - {mes_seleccionado}")
-
-    total_entradas = df_mes[df_mes["Tipo"] == "Entrada"]["Mi_Parte"].sum()
-    total_gastos = gastos["Mi_Parte"].sum()
-    balance = total_entradas - total_gastos
-
-    c.setFont("Helvetica", 12)
-    c.drawString(45, 720, f"Total Entradas: +{total_entradas:.2f} €")
-    c.drawString(45, 702, f"Total Gastos (tu parte): -{total_gastos:.2f} €")
-    c.setFont("Helvetica-Bold", 12)
-    c.drawString(45, 682, f"Balance Neto del Mes: {balance:.2f} €")
-
-    if os.path.exists(ruta_grafico):
-        c.drawImage(ruta_grafico, 45, 410, width=340, height=240)
-        os.remove(ruta_grafico)
-
-    c.setFont("Helvetica-Bold", 12)
-    c.drawString(45, 385, "Detalle de Movimientos:")
-    c.setFont("Helvetica", 8.5)
-    y = 365
-    for _, row in df_mes.iterrows():
-        if y < 50:
-            c.showPage()
-            y = 750
-        linea = f"{row['Fecha']} | {row['Tipo'].upper()} | {row['Categoria']} | {row['Comercio']} | Total: {row['Importe_Total']}€ (/{row['Dividido_Entre']} -> {row['Mi_Parte']}€)"
-        c.drawString(45, y, linea[:105])
-        y -= 14
-
-    c.save()
-    return ruta_pdf
-
-# --- BARRA LATERAL ---
 with st.sidebar:
     st.title("⚙️ Configuración")
     clave_guardada = ""
@@ -163,79 +31,104 @@ with st.sidebar:
         clave_guardada = st.secrets["GEMINI_API_KEY"]
     except Exception:
         clave_guardada = ""
-
     api_key = st.text_input("Tu API Key de Gemini", value=clave_guardada, type="password")
-    if not api_key:
-        st.info("Introduce tu clave de Google AI Studio para analizar facturas con IA.")
-    else:
-        st.success("API Key activa")
+    st.success("API Key activa") if api_key else st.info("Pega tu clave de Google AI Studio.")
 
-    st.divider()
-    st.caption("📱 **Uso en móvil:** Usa la pestaña 'Hacer Foto' para escanear tickets directamente con la cámara de tu teléfono.")
-
-# --- CABECERA PRINCIPAL ---
 st.title("💳 Control Inteligente de Gastos del Hogar")
 
-# --- BLOQUE SUPERIOR: ENTRADA DE DATOS EN PESTAÑAS ---
 tab_subir, tab_camara, tab_manual = st.tabs([
-    "📁 Subir Facturas (Múltiple)",
-    "📸 Hacer Foto con Cámara (Móvil)",
-    "✍️ Apunte Rápido Manual"
+    "📁 Subir Facturas (Múltiple)", "📸 Hacer Foto (Móvil)", "✍️ Apunte Manual"
 ])
 
 with tab_subir:
     c1, c2 = st.columns([3, 1])
-    with c1:
-        archivos = st.file_uploader(
-            "Arrastra o selecciona una o varias facturas (PDF, JPG, PNG)",
-            type=["pdf", "jpg", "jpeg", "png"],
-            accept_multiple_files=True
-        )
-    with c2:
-        div_subir = st.number_input("Dividir entre (personas)", min_value=1, max_value=20, value=1, key="div_subir")
-        btn_procesar = st.button("🚀 Procesar Todo", type="primary", use_container_width=True)
-
-    if btn_procesar:
-        if not api_key:
-            st.error("Falta tu API Key de Gemini en el menú izquierdo.")
-        elif not archivos:
-            st.warning("Selecciona al menos un archivo.")
+    archivos = c1.file_uploader("Sube una o varias facturas (PDF, JPG, PNG)", type=["pdf", "jpg", "jpeg", "png"], accept_multiple_files=True)
+    div_subir = c2.number_input("Dividir entre", min_value=1, max_value=20, value=1, key="div_s")
+    if c2.button("🚀 Procesar Todo", type="primary", use_container_width=True):
+        if not api_key or not archivos:
+            st.warning("Revisa tu API Key y sube al menos un archivo.")
         else:
-            barra = st.progress(0)
-            for idx, arch in enumerate(archivos):
-                with st.spinner(f"Analizando {arch.name}..."):
+            for arch in archivos:
+                with st.spinner(f"Leyendo {arch.name}..."):
                     try:
-                        datos = analizar_documento(arch.getvalue(), arch.type, api_key)
-                        mi_parte = guardar_movimiento(
-                            datos["fecha"], datos["tipo"], datos["categoria"],
-                            datos["comercio"], datos["desglose"], datos["importe_total"], div_subir
-                        )
-                        st.toast(f"✅ {datos['comercio']}: {mi_parte} €", icon="🧾")
+                        d = analizar_documento(arch.getvalue(), arch.type, api_key)
+                        parte = guardar_movimiento(d["fecha"], d["tipo"], d["categoria"], d["comercio"], d["desglose"], d["importe_total"], div_subir)
+                        st.toast(f"✅ {d['comercio']}: {parte} €")
                     except Exception as e:
                         st.error(f"Error en {arch.name}: {e}")
-                barra.progress((idx + 1) / len(archivos))
-            st.success("¡Proceso completado! Actualizando panel...")
             st.rerun()
 
 with tab_camara:
-    st.write("Enfoca el ticket o factura y pulsa el botón para capturar:")
     col_cam, col_opt = st.columns([2, 1])
-    with col_cam:
-        foto_camara = st.camera_input("Cámara del dispositivo")
-    with col_opt:
-        div_camara = st.number_input("Dividir entre (personas)", min_value=1, max_value=20, value=1, key="div_cam")
-        if foto_camara is not None:
-            if st.button("💾 Analizar y Guardar Foto", type="primary", use_container_width=True):
-                if not api_key:
-                    st.error("Falta tu API Key de Gemini en el menú izquierdo.")
-                else:
-                    with st.spinner("Leyendo ticket fotografiado..."):
-                        try:
-                            datos = analizar_documento(foto_camara.getvalue(), foto_camara.type, api_key)
-                            mi_parte = guardar_movimiento(
-                                datos["fecha"], datos["tipo"], datos["categoria"],
-                                datos["comercio"], datos["desglose"], datos["importe_total"], div_camara
-                            )
-                            st.success(f"Registrado: {datos['comercio']} ({datos['categoria']}) -> Tu parte: {mi_parte} €")
-                            st.rerun()
-                        except Exception as e:
+    foto = col_cam.camera_input("Haz una foto al ticket o factura")
+    div_cam = col_opt.number_input("Dividir entre", min_value=1, max_value=20, value=1, key="div_c")
+    if foto and col_opt.button("💾 Guardar Foto", type="primary", use_container_width=True):
+        if not api_key:
+            st.error("Falta la API Key en el menú izquierdo.")
+        else:
+            with st.spinner("Analizando foto..."):
+                try:
+                    d = analizar_documento(foto.getvalue(), foto.type, api_key)
+                    guardar_movimiento(d["fecha"], d["tipo"], d["categoria"], d["comercio"], d["desglose"], d["importe_total"], div_cam)
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Error al leer la foto: {e}")
+
+with tab_manual:
+    with st.form("form_manual", clear_on_submit=True):
+        m1, m2, m3, m4 = st.columns(4)
+        f_fecha = m1.date_input("Fecha", datetime.today())
+        f_tipo = m2.selectbox("Tipo", ["Gasto", "Entrada"])
+        f_cat = m3.selectbox("Categoría", ["Alimentación", "Electricidad", "Agua/Gas", "Vivienda", "Transporte", "Ocio", "Salud", "Nómina", "Otros"])
+        f_div = m4.number_input("Dividir entre", min_value=1, max_value=20, value=1)
+        m5, m6, m7 = st.columns([2, 2, 1])
+        f_com = m5.text_input("Comercio o Concepto")
+        f_des = m6.text_input("Artículos / Detalle")
+        f_imp = m7.number_input("Importe Total (€)", min_value=0.01, step=0.50)
+        if st.form_submit_button("➕ Añadir Movimiento", use_container_width=True) and f_com:
+            guardar_movimiento(str(f_fecha), f_tipo, f_cat, f_com, f_des or "Apunte manual", f_imp, f_div)
+            st.rerun()
+
+st.divider()
+df = pd.read_csv(ARCHIVO_DB)
+
+if df.empty:
+    st.info("👋 Sube tu primera factura, haz una foto o añade un apunte manual para ver tus gráficos.")
+else:
+    meses = sorted(df["Mes"].astype(str).unique(), reverse=True)
+    mes_sel = st.selectbox("📅 Mes a consultar", meses)
+    df_mes = df[df["Mes"].astype(str) == mes_sel].copy()
+
+    entradas = df_mes[df_mes["Tipo"] == "Entrada"]["Mi_Parte"].sum()
+    gastos = df_mes[df_mes["Tipo"] == "Gasto"]["Mi_Parte"].sum()
+    balance = entradas - gastos
+
+    k1, k2, k3 = st.columns(3)
+    k1.markdown(f'<div class="metric-card card-in"><div class="metric-title">Entradas</div><div class="metric-value">+{entradas:,.2f} €</div></div>', unsafe_allow_html=True)
+    k2.markdown(f'<div class="metric-card card-out"><div class="metric-title">Gastos (Tu Parte)</div><div class="metric-value">-{gastos:,.2f} €</div></div>', unsafe_allow_html=True)
+    k3.markdown(f'<div class="metric-card card-bal"><div class="metric-title">Balance Neto</div><div class="metric-value">{balance:,.2f} €</div></div>', unsafe_allow_html=True)
+
+    g1, g2 = st.columns(2)
+    df_g = df_mes[df_mes["Tipo"] == "Gasto"]
+    if not df_g.empty:
+        fig_pie = px.pie(df_g, values="Mi_Parte", names="Categoria", hole=0.45, title=f"Gastos por Categoría ({mes_sel})")
+        fig_pie.update_traces(textposition="inside", textinfo="percent+label")
+        g1.plotly_chart(fig_pie, use_container_width=True)
+
+    res_m = df.groupby(["Mes", "Tipo"])["Mi_Parte"].sum().reset_index()
+    fig_bar = px.bar(res_m, x="Mes", y="Mi_Parte", color="Tipo", barmode="group", title="Entradas vs Gastos por Mes", color_discrete_map={"Entrada": "#10B981", "Gasto": "#EF4444"})
+    g2.plotly_chart(fig_bar, use_container_width=True)
+
+    st.subheader(f"🧾 Facturas y Tickets ({mes_sel})")
+    df_edit = st.data_editor(df_mes, num_rows="dynamic", use_container_width=True, key="edit_tabla")
+
+    b1, b2 = st.columns(2)
+    if b1.button("💾 Guardar Cambios de la Tabla", use_container_width=True):
+        df_edit["Mes"] = df_edit["Fecha"].astype(str).str[:7]
+        df_edit["Mi_Parte"] = (df_edit["Importe_Total"] / df_edit["Dividido_Entre"]).round(2)
+        pd.concat([df[df["Mes"].astype(str) != mes_sel], df_edit], ignore_index=True).to_csv(ARCHIVO_DB, index=False)
+        st.rerun()
+
+    ruta_pdf = generar_pdf_mensual(df_mes, mes_sel)
+    with open(ruta_pdf, "rb") as f:
+        b2.download_button("📥 Descargar Balance PDF", data=f, file_name=ruta_pdf, mime="application/pdf", use_container_width=True)
