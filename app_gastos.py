@@ -9,6 +9,19 @@ from funciones import (
 
 st.set_page_config(page_title="Finanzas Hogar Pro", page_icon="💳", layout="wide")
 inicializar_db()
+if "autenticado" not in st.session_state:
+    st.session_state["autenticado"] = False
+
+if not st.session_state["autenticado"]:
+    st.title("🔒 Acceso Privado")
+    pin = st.text_input("Introduce tu PIN de acceso", type="password")
+    if st.button("Entrar", type="primary"):
+        if pin == "2026":  # <-- Cambia 2026 por el PIN que tú quieras
+            st.session_state["autenticado"] = True
+            st.rerun()
+        else:
+            st.error("PIN incorrecto")
+    st.stop()
 
 st.markdown("""
 <style>
