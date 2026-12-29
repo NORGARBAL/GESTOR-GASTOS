@@ -3,12 +3,10 @@ import pandas as pd
 import os
 import json
 from datetime import datetime
-from PIL import Image
 from google import genai
 from google.genai import types
 from pydantic import BaseModel
 import plotly.express as px
-import plotly.graph_objects as go
 import matplotlib.pyplot as plt
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
@@ -50,15 +48,18 @@ class FacturaExtraida(BaseModel):
     desglose: str       # Lista breve de artículos o conceptos separados por comas
     importe_total: float
 
-# Inicializar o migrar base de datos CSV si faltan columnas nuevas
+# Inicializar o migrar base de datos CSV
 if not os.path.exists(ARCHIVO_DB):
     pd.DataFrame(columns=COLUMNAS_DB).to_csv(ARCHIVO_DB, index=False)
 else:
     df_check = pd.read_csv(ARCHIVO_DB)
-    if "Comercio" not in df_check.columns:
+    if "Comercio" not in df_check.columns and "Concepto" in df_check.columns:
         df_check.rename(columns={"Concepto": "Comercio"}, inplace=True)
     if "Desglose" not in df_check.columns:
         df_check["Desglose"] = "Sin desglose detallado"
+    for col in COLUMNAS_DB:
+        if col not in df_check.columns:
+            df_check[col] = ""
     df_check = df_check[COLUMNAS_DB]
     df_check.to_csv(ARCHIVO_DB, index=False)
 
@@ -74,10 +75,7 @@ def analizar_documento(archivo_bytes, mime_type, api_key):
     - 'desglose': resume los productos o conceptos facturados separados por comas (máximo 150 caracteres).
     - 'importe_total': importe final total con impuestos incluidos (usa punto decimal).
     """
-    if mime_type == "application/pdf":
-        contenido = [types.Part.from_bytes(data=archivo_bytes, mime_type="application/pdf"), prompt]
-    else:
-        contenido = [types.Part.from_bytes(data=archivo_bytes, mime_type=mime_type), prompt]
+    contenido = [types.Part.from_bytes(data=archivo_bytes, mime_type=mime_type), prompt]
 
     respuesta = client.models.generate_content(
         model="gemini-3.5-flash-lite",
@@ -160,8 +158,12 @@ def generar_pdf_mensual(df_mes, mes_seleccionado):
 # --- BARRA LATERAL ---
 with st.sidebar:
     st.title("⚙️ Configuración")
-    # Permite leer la clave desde Secrets si está guardada, o pedirla en pantalla
-    clave_guardada = st.secrets.get("GEMINI_API_KEY", "") if hasattr(st, "secrets") else ""
+    clave_guardada = ""
+    try:
+        clave_guardada = st.secrets["GEMINI_API_KEY"]
+    except Exception:
+        clave_guardada = ""
+
     api_key = st.text_input("Tu API Key de Gemini", value=clave_guardada, type="password")
     if not api_key:
         st.info("Introduce tu clave de Google AI Studio para analizar facturas con IA.")
@@ -235,3 +237,5 @@ with tab_camara:
                                 datos["comercio"], datos["desglose"], datos["importe_total"], div_camara
                             )
                             st.success(f"Registrado: {datos['comercio']} ({datos['categoria']}) -> Tu parte: {mi_parte} €")
+                            st.rerun()
+                        except Exception as e:
