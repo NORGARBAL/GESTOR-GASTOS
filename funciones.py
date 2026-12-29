@@ -10,8 +10,8 @@ from reportlab.pdfgen import canvas
 
 ARCHIVO_DB = "movimientos_hogar.csv"
 COLUMNAS_DB = [
-    "Fecha", "Mes", "Tipo", "Categoria", "Comercio",
-    "Desglose", "Importe_Total", "Dividido_Entre", "Mi_Parte"
+    "Fecha", "Mes", "Persona", "Tipo", "Categoria",
+    "Comercio", "Desglose", "Importe_Total", "Dividido_Entre", "Mi_Parte"
 ]
 
 class FacturaExtraida(BaseModel):
@@ -31,6 +31,8 @@ def inicializar_db():
             df.rename(columns={"Concepto": "Comercio"}, inplace=True)
         if "Desglose" not in df.columns:
             df["Desglose"] = "Sin desglose detallado"
+        if "Persona" not in df.columns:
+            df["Persona"] = "Yo"
         for col in COLUMNAS_DB:
             if col not in df.columns:
                 df[col] = ""
@@ -59,12 +61,31 @@ def analizar_documento(archivo_bytes, mime_type, api_key):
     )
     return json.loads(respuesta.text)
 
-def guardar_movimiento(fecha, tipo, categoria, comercio, desglose, importe_total, division):
+def asesor_ahorro_ia(df_mes, persona_filtro, api_key):
+    client = genai.Client(api_key=api_key)
+    resumen_texto = df_mes[["Fecha", "Persona", "Tipo", "Categoria", "Comercio", "Desglose", "Mi_Parte"]].to_string(index=False)
+    prompt = f"""
+    Actúa como un asesor financiero doméstico cercano y práctico en España.
+    Analiza estos movimientos del mes correspondientes a '{persona_filtro}':
+    {resumen_texto}
+
+    Dame un diagnóstico breve en 3 puntos claros con viñetas:
+    1. Dónde se está yendo el mayor porcentaje del dinero este mes.
+    2. Qué gastos hormiga o evitables detectas en los tickets.
+    3. Tres consejos concretos y realistas para ahorrar el mes que viene.
+    """
+    respuesta = client.models.generate_content(
+        model="gemini-3.5-flash-lite",
+        contents=prompt
+    )
+    return respuesta.text
+
+def guardar_movimiento(fecha, persona, tipo, categoria, comercio, desglose, importe_total, division):
     mi_parte = round(float(importe_total) / int(division), 2)
     mes = str(fecha)[:7]
     nuevo = pd.DataFrame([{
-        "Fecha": fecha, "Mes": mes, "Tipo": tipo, "Categoria": categoria,
-        "Comercio": comercio, "Desglose": desglose,
+        "Fecha": fecha, "Mes": mes, "Persona": persona, "Tipo": tipo,
+        "Categoria": categoria, "Comercio": comercio, "Desglose": desglose,
         "Importe_Total": round(float(importe_total), 2),
         "Dividido_Entre": int(division), "Mi_Parte": mi_parte
     }])
@@ -72,8 +93,8 @@ def guardar_movimiento(fecha, tipo, categoria, comercio, desglose, importe_total
     pd.concat([df_actual, nuevo], ignore_index=True).to_csv(ARCHIVO_DB, index=False)
     return mi_parte
 
-def generar_pdf_mensual(df_mes, mes_seleccionado):
-    ruta_pdf = f"Balance_Hogar_{mes_seleccionado}.pdf"
+def generar_pdf_mensual(df_mes, mes_seleccionado, persona_filtro):
+    ruta_pdf = f"Balance_{persona_filtro}_{mes_seleccionado}.pdf"
     ruta_grafico = "temp_grafico.png"
     gastos = df_mes[df_mes["Tipo"] == "Gasto"]
     if not gastos.empty:
@@ -81,19 +102,19 @@ def generar_pdf_mensual(df_mes, mes_seleccionado):
         fig, ax = plt.subplots(figsize=(6, 4))
         resumen_cat.plot(kind="pie", autopct="%1.1f%%", ax=ax, startangle=90, cmap="Set3")
         ax.set_ylabel("")
-        ax.set_title(f"Distribución de Gastos ({mes_seleccionado})")
+        ax.set_title(f"Gastos {persona_filtro} ({mes_seleccionado})")
         plt.tight_layout()
         plt.savefig(ruta_grafico, dpi=150)
         plt.close()
 
     c = canvas.Canvas(ruta_pdf, pagesize=letter)
     c.setFont("Helvetica-Bold", 18)
-    c.drawString(45, 750, f"Informe Financiero del Hogar - {mes_seleccionado}")
+    c.drawString(45, 750, f"Informe Financiero ({persona_filtro}) - {mes_seleccionado}")
     entradas = df_mes[df_mes["Tipo"] == "Entrada"]["Mi_Parte"].sum()
     total_gastos = gastos["Mi_Parte"].sum()
     c.setFont("Helvetica", 12)
     c.drawString(45, 720, f"Total Entradas: +{entradas:.2f} €")
-    c.drawString(45, 702, f"Total Gastos (tu parte): -{total_gastos:.2f} €")
+    c.drawString(45, 702, f"Total Gastos: -{total_gastos:.2f} €")
     c.setFont("Helvetica-Bold", 12)
     c.drawString(45, 682, f"Balance Neto: {entradas - total_gastos:.2f} €")
 
@@ -109,7 +130,7 @@ def generar_pdf_mensual(df_mes, mes_seleccionado):
         if y < 50:
             c.showPage()
             y = 750
-        linea = f"{row['Fecha']} | {row['Tipo'].upper()} | {row['Categoria']} | {row['Comercio']} | Total: {row['Importe_Total']}€ (/{row['Dividido_Entre']} -> {row['Mi_Parte']}€)"
+        linea = f"{row['Fecha']} | {row['Persona']} | {row['Tipo'].upper()} | {row['Categoria']} | {row['Comercio']} | {row['Mi_Parte']}€"
         c.drawString(45, y, linea[:105])
         y -= 14
     c.save()
