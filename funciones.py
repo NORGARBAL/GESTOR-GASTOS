@@ -97,16 +97,30 @@ def analizar_documento(archivo_bytes, mime_type, api_key):
 
 def guardar_movimiento(fecha, persona, pagado_por, tipo, categoria, comercio, desglose, importe_total, division):
     mi_parte = round(float(importe_total) / int(division), 2)
-    mes = str(fecha)[:7]
+    mes = str(fecha).strip()[:7]
+    tipo_limpio = str(tipo).strip().capitalize()
+    if "entra" in tipo_limpio.lower() or "nomina" in tipo_limpio.lower() or "ingreso" in tipo_limpio.lower():
+        tipo_limpio = "Entrada"
+    else:
+        tipo_limpio = "Gasto"
+
     nuevo = pd.DataFrame([{
-        "Fecha": fecha, "Mes": mes, "Persona": persona, "Pagado_Por": pagado_por,
-        "Tipo": tipo, "Categoria": categoria, "Comercio": comercio,
-        "Desglose": desglose, "Importe_Total": round(float(importe_total), 2),
-        "Dividido_Entre": int(division), "Mi_Parte": mi_parte
+        "Fecha": str(fecha).strip(),
+        "Mes": mes,
+        "Persona": str(persona).strip(),
+        "Pagado_Por": str(pagado_por).strip(),
+        "Tipo": tipo_limpio,
+        "Categoria": str(categoria).strip(),
+        "Comercio": str(comercio).strip(),
+        "Desglose": str(desglose).strip(),
+        "Importe_Total": round(float(importe_total), 2),
+        "Dividido_Entre": int(division),
+        "Mi_Parte": mi_parte
     }])
     df_actual = pd.read_csv(ARCHIVO_DB)
     pd.concat([df_actual, nuevo], ignore_index=True).to_csv(ARCHIVO_DB, index=False)
     return mi_parte
+
 
 def calcular_deudas_mes(df_mes):
     compartidos = df_mes[(df_mes["Persona"] == "Compartido Hogar") & (df_mes["Tipo"] == "Gasto")]
